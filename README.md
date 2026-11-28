@@ -56,7 +56,7 @@ A minimalist personal cloud dashboard and mock drive system built with SvelteKit
 
 ### Prerequisites
 
-- Node.js (v20+ recommended)
+- Node.js `^22.12.0` or `>=24` (Vitest 5 and Vite 8 require it; Node 20 is not supported)
 - pnpm
 - Docker and Docker Compose
 
