@@ -84,6 +84,46 @@ function deriveDisplayName(user: User): string {
 const CONNECTION_FAILURE_DETAIL =
   'A Firebase project is configured, but it could not be reached from this browser.';
 
+/** The same, when the configured backend is the local emulator suite. */
+const EMULATOR_CONNECTION_FAILURE_DETAIL =
+  'The local Firebase emulator suite is configured, but it could not be reached from this browser.';
+
+/**
+ * How long the startup sign-in may take before the drive falls back to demo.
+ *
+ * A backend that *refuses* answers immediately and fails over on the error
+ * path below. A backend that silently drops packets never answers at all, and
+ * this deadline is what keeps that case from parking the app on "Connecting to
+ * your drive…" forever. Six seconds is well past a healthy anonymous sign-in
+ * (sub-second) and short enough that the demo drive appears within one
+ * impatient wait.
+ */
+const STARTUP_TIMEOUT_MS = 6000;
+
+/**
+ * Await `attempt` for at most `ms`, resolving `'deadline'` when it has not
+ * settled by then.
+ *
+ * Handlers are attached to `attempt` the moment this is called, so a settle
+ * after the deadline is absorbed here rather than surfacing as an unhandled
+ * promise rejection once the caller has moved on to the demo drive.
+ */
+function withDeadline<T>(attempt: Promise<T>, ms: number): Promise<T | 'deadline'> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => resolve('deadline'), ms);
+    attempt.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (error: unknown) => {
+        clearTimeout(timer);
+        reject(error);
+      }
+    );
+  });
+}
+
 class AuthStore {
   #status = $state<AuthStatus>('initializing');
   #user = $state<User | null>(null);
@@ -101,7 +141,6 @@ class AuthStore {
   #localProfileSubscription: DriveSubscription | null = null;
   #localRepository: MockDriveRepository | null = null;
   #initialized = false;
-  #signInFlight: Promise<void> | null = null;
 
   /** Current lifecycle state. */
   get status(): AuthStatus {
@@ -204,16 +243,20 @@ class AuthStore {
   /**
    * Begin the session: an anonymous Firebase sign-in, or a local drive.
    *
-   * Idempotent and safe to call from several components in the same tick: the
-   * in-flight promise is shared, so mounting the shell twice cannot race two
-   * `signInAnonymously` calls against each other.
+   * Idempotent and safe to call from several components in the same tick, so
+   * mounting the shell twice cannot race two `signInAnonymously` calls against
+   * each other. The one exception is a settled startup failure: the sign-in
+   * card's Continue button re-enters here as a retry.
    *
    * Must only be called in the browser — Firebase has no SSR contract, and
    * IndexedDB has none either, so the local path is equally client-only.
    */
   async initialize(): Promise<void> {
     if (!browser) return;
-    if (this.#initialized) return;
+    // Re-entry is allowed only after an attempt that settled on an error: the
+    // sign-in card's Continue button is a retry, and every other call site
+    // (double mounts, several components in one tick) must share one attempt.
+    if (this.#initialized && this.#status !== 'error') return;
     this.#initialized = true;
 
     const detection = detectDriveMode();
@@ -224,6 +267,9 @@ class AuthStore {
 
     this.#status = 'signing-in';
 
+    // A retry after an error re-registers the listener; drop the previous one
+    // first so a stale callback cannot resurrect a torn-down session state.
+    this.#authUnsubscribe?.();
     this.#authUnsubscribe = onAuthStateChanged(
       getAuthClient(),
       (user) => {
@@ -250,7 +296,20 @@ class AuthStore {
       // A restored emulator session short-circuits this, which is the point:
       // a reload must not mint a new account and orphan the old one's items.
       if (getAuthClient().currentUser === null) {
-        await signInAnonymously(getAuthClient());
+        const attempt = signInAnonymously(getAuthClient());
+        const outcome = await withDeadline(attempt, STARTUP_TIMEOUT_MS);
+        if (outcome === 'deadline') {
+          // The backend never answered at all — the black-holed network where
+          // no error ever arrives. The deadline is what keeps "Connecting to
+          // your drive…" from becoming a permanent state. Tear down the auth
+          // listener before falling back so a late answer cannot flip the
+          // demo session back to a Firebase one mid-flight; `withDeadline`
+          // has already handled `attempt`, so a late rejection is absorbed.
+          this.#authUnsubscribe?.();
+          this.#authUnsubscribe = null;
+          await this.#failOverToDemo();
+          return;
+        }
       }
       clearFirebaseConnectionFailure();
     } catch (error) {
@@ -261,28 +320,44 @@ class AuthStore {
   /**
    * Decide whether a startup failure is fatal, or is a reason to go local.
    *
-   * The two exclusions are the entire policy:
+   * The policy has two arms:
    *
-   * - **The emulator never fails over.** A developer who asked for the local
-   *   suite and got an error has a bug — a container that did not start, a
-   *   port that is taken, a seed that did not apply. Swapping in an IndexedDB
-   *   drive would make every one of those look like a working app, and the
-   *   emulator suites in `pnpm run verify` are the only thing standing between
-   *   a regression and a deployment.
    * - **A refusal never fails over.** See
    *   {@link isUnreachableBackendError}: a rules denial and an expired session
    *   are answers from a live project, and hiding either behind a local drive
    *   conceals a real fault behind a healthy-looking UI.
+   * - **An unreachable backend always fails over** — including the emulator
+   *   suite when it was requested but is not answering. The zero-config demo
+   *   promise is that a cold start becomes a working drive within seconds, and
+   *   a dead backend must not strand the app behind "Connecting to your
+   *   drive…" (BUG-001). The fallback is *visible* rather than silent: the
+   *   demo badge opens a dialog naming this exact reason, so a developer whose
+   *   emulator container did not start is told so, instead of being left with
+   *   a drive that quietly pretends to be healthy.
    */
   async #handleStartupFailure(error: unknown): Promise<void> {
-    if (isEmulatorEnabled() || !isUnreachableBackendError(error)) {
+    if (!isUnreachableBackendError(error)) {
       this.#error = classifyError(error);
       this.#status = 'error';
       return;
     }
 
-    reportFirebaseConnectionFailure(CONNECTION_FAILURE_DETAIL);
-    await this.#enterDemoMode('connection-failed', CONNECTION_FAILURE_DETAIL);
+    await this.#failOverToDemo();
+  }
+
+  /**
+   * Serve the drive from the browser because no backend answered.
+   *
+   * The detail names which backend was unreachable — a real project or the
+   * local emulator suite — because those need different fixes from the reader,
+   * and the demo badge renders it verbatim.
+   */
+  async #failOverToDemo(): Promise<void> {
+    const detail = isEmulatorEnabled()
+      ? EMULATOR_CONNECTION_FAILURE_DETAIL
+      : CONNECTION_FAILURE_DETAIL;
+    reportFirebaseConnectionFailure(detail);
+    await this.#enterDemoMode('connection-failed', detail);
   }
 
   /**

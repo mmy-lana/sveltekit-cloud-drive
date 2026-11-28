@@ -39,7 +39,6 @@
 
   let dragDepth = $state(0);
   let blocked = $state(false);
-  let dropTarget = $state<HTMLElement | null>(null);
 
   const MIME_FOLDERS = 'application/x-moz-file-promise;application/x-moz-file';
 
@@ -101,11 +100,6 @@
 
     onDrop(files, directory);
   }
-
-  $effect(() => {
-    // Re-anchor after mount so the listeners can see the rendered subtree.
-    dropTarget = document.body;
-  });
 </script>
 
 <svelte:window

@@ -128,10 +128,10 @@ let connectionFailure: string | null = null;
 /**
  * Record that Firebase was configured but did not answer.
  *
- * Only ever called for a deployment that asked to be real. A failure against the
- * emulator suite is left to surface as an error: a broken emulator must not
- * masquerade as a working local drive, because then the actual bug — the suite
- * that was supposed to be running — becomes invisible.
+ * Set when the startup sign-in cannot reach the backend — including the
+ * emulator suite — and the drive falls back to the local demo. The demo badge
+ * renders the detail in its dialog, so a broken emulator announces itself
+ * instead of masquerading as a silently healthy drive.
  */
 export function reportFirebaseConnectionFailure(detail: string): void {
   connectionFailure = detail;

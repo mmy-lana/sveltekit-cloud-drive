@@ -171,10 +171,10 @@ const UNREACHABLE_CODES: ReadonlySet<string> = new Set<string>([
 /**
  * `true` when the failure is one a local drive could plausibly stand in for.
  *
- * Used only to decide whether to fail over, and only for a deployment that
- * asked to be real — see {@link isEmulatorEnabled} callers for why the emulator
- * path is excluded. A `true` here does not mean the failure *should* be papered
- * over, only that it is a reachability failure rather than a refusal.
+ * Used only to decide whether to fail over. A `true` here does not mean the
+ * failure *should* be papered over, only that it is a reachability failure
+ * rather than a refusal: the fallback it triggers is surfaced by the demo badge
+ * with the reason named, not hidden.
  */
 export function isUnreachableBackendError(error: unknown): boolean {
   const code = readFirebaseCode(error);

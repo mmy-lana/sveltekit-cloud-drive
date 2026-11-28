@@ -259,8 +259,14 @@
     authStore.profile?.displayName ?? authStore.authUser?.displayName ?? authStore.uid ?? 'Signed in'
   );
 
-  /** A uid is known and the session has settled, so the gate can be lifted. */
-  const sessionResolved = $derived(authStore.isAuthenticated);
+  /**
+   * The startup attempt has settled on something showable: either an identity
+   * exists, or the attempt ended on an error the sign-in card can render.
+   * Keying the gate on `isAuthenticated` alone made every failure look like an
+   * eternal "Connecting to your drive…" (BUG-001).
+   */
+  const sessionResolved = $derived(authStore.isAuthenticated || authStore.status === 'error');
+  /** The gate is down and an identity exists, so the shell may show. */
   const signedIn = $derived(authStore.isAuthenticated);
   /** The profile carrying the quota ledger is still missing or failed. */
   const driveUnavailable = $derived(authStore.isAuthenticated && !authStore.isReady);

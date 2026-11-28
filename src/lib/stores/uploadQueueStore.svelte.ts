@@ -809,35 +809,32 @@ export class UploadQueueStore {
 
     const db = getFirestoreClient();
 
-    try {
-      await runBoundedTransaction(db, async (tx) => {
-        const itemSnapshot = await tx.get(doc(db, 'items', itemId));
-        if (!itemSnapshot.exists()) return; // Already reclaimed; do not double-release.
-        if (itemSnapshot.data().uploadSessionId !== sessionId) return; // A newer attempt owns it.
+    // If the compensation fails, the error propagates unchanged: the orphan
+    // document is still guarded by its session id, so the bytes are released on
+    // the next attempt that touches it, and the user is told the upload did not
+    // complete.
+    await runBoundedTransaction(db, async (tx) => {
+      const itemSnapshot = await tx.get(doc(db, 'items', itemId));
+      if (!itemSnapshot.exists()) return; // Already reclaimed; do not double-release.
+      if (itemSnapshot.data().uploadSessionId !== sessionId) return; // A newer attempt owns it.
 
-        const ledger = await readLedger(tx, uid);
-        if (ledger === null) return;
+      const ledger = await readLedger(tx, uid);
+      if (ledger === null) return;
 
-        tx.delete(doc(db, 'items', itemId));
-        tx.set(
-          doc(db, 'users', uid),
-          {
-            quota: {
-              usedBytes: ledger.usedBytes,
-              reservedBytes: Math.max(0, ledger.reservedBytes - sizeBytes),
-              totalBytes: ledger.totalBytes
-            },
-            updatedAt: serverTimestamp()
+      tx.delete(doc(db, 'items', itemId));
+      tx.set(
+        doc(db, 'users', uid),
+        {
+          quota: {
+            usedBytes: ledger.usedBytes,
+            reservedBytes: Math.max(0, ledger.reservedBytes - sizeBytes),
+            totalBytes: ledger.totalBytes
           },
-          { merge: true }
-        );
-      });
-    } catch (error) {
-      // The compensation failed. The orphan document is still guarded by its
-      // session id, so the bytes are released on the next attempt that touches
-      // it, and the user is told the upload did not complete.
-      throw error;
-    }
+          updatedAt: serverTimestamp()
+        },
+        { merge: true }
+      );
+    });
 
     // Storage cleanup is best-effort and idempotent: a blob that was never
     // written, or was already removed, is the desired end state either way.

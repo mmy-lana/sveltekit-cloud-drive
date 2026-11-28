@@ -31,7 +31,7 @@
   import FileIcon from '$lib/components/molecules/FileIcon.svelte';
   import { classifyError } from '$lib/firebase/errors';
   import { resolveFileAccess, type ResolvedFileAccess } from '$lib/services/fileAccess';
-  import { getMimeCategory, resolveMimeType } from '$lib/utils/mimetypes';
+  import { resolveMimeType } from '$lib/utils/mimetypes';
   import { formatBytes, formatDateTime } from '$lib/utils/formatters';
   import type { DriveFile } from '$lib/types/drive';
 
@@ -51,7 +51,6 @@
   const kind = $derived<PreviewKind>(classify(file));
   const displayName = $derived(file?.name ?? '');
   const effectiveType = $derived(file === null ? '' : resolveMimeType({ name: file.name, type: file.mimeType }));
-  const category = $derived(file === null ? 'binary' : getMimeCategory(effectiveType, file.name));
 
   /** The token URL, minted once per open. */
   /** Characters of a text file rendered inline before it is truncated. */
@@ -421,7 +420,6 @@
         class="h-[65vh] w-full rounded-lg border border-gray-200 bg-white dark:border-gray-800"
       ></iframe>
     {:else if canRenderInline && kind === 'video' && downloadUrl !== null}
-      <!-- svelte-ignore a11y_media_has_caption -->
       <video controls src={downloadUrl} class="max-h-[65vh] w-full rounded-lg bg-black">
         <track kind="captions" />
         Your browser cannot play this video.

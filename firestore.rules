@@ -73,7 +73,16 @@ service cloud.firestore {
     function hasConsistentNaming(data) {
       return isNonEmptyString(data.name, 255)
         && isNonEmptyString(data.normalizedName, 255)
-        && data.normalizedName.size() <= data.name.size();
+        && data.normalizedName.size() <= data.name.size()
+        // A name is one path segment, never a path: mirrors the client-side
+        // `PATH_SEPARATORS` refusal in `itemNames.ts`, so `../` traversal
+        // cannot be smuggled into `storagePath` by a hostile client.
+        // The rules language has no `String.contains`, so "contains a
+        // separator" is spelled as "splits into more than one segment";
+        // `split` compiles its delimiter as a regex, so the backslash is
+        // escaped twice — once for the string literal, once for the regex.
+        && data.name.split('/').size() == 1
+        && data.name.split('\\\\').size() == 1;
     }
 
     /**
@@ -163,6 +172,29 @@ service cloud.firestore {
       return !('color' in data)
         || data.color == null
         || (data.color is string && data.color.size() <= 32);
+    }
+
+    /**
+     * A folder's `uploadStatus` must not *change*.
+     *
+     * A folder has no upload, so the field is meaningless on one; what matters is
+     * that a client cannot use the update path to move a document between the
+     * file and folder shapes by adding or removing it. The check is written as
+     * "absent on both sides, or present on both sides and equal" rather than as a
+     * single equality because dereferencing a key that is missing on either side
+     * is an evaluation *error* in rules, which every client sees as
+     * `permission-denied` — that error was REG-001, and it denied every folder
+     * update (star, rename, move, trash) while folder creation still worked.
+     *
+     * The permissive half exists for folders written before the invariant was
+     * enforced (seeded or imported by trusted tooling): they carry the field, and
+     * refusing their updates forever would strand them.
+     */
+    function hasStableFolderPayload(data) {
+      return (!('uploadStatus' in data) && !('uploadStatus' in resource.data))
+        || (('uploadStatus' in data)
+          && ('uploadStatus' in resource.data)
+          && data.uploadStatus == resource.data.uploadStatus);
     }
 
     /** Extra payload required by a file document. */
@@ -354,8 +386,15 @@ service cloud.firestore {
         && hasImmutableIdentity(request.resource.data)
         && hasValidCommonFields(request.resource.data, true)
         && (request.resource.data.type == 'folder'
+          // REG-001 lived here: the folder branch compared `uploadStatus` on both
+          // sides unconditionally, and reading a key that is missing is an
+          // evaluation *error* in rules — surfaced to every client as
+          // `permission-denied`. Every folder update (star, rename, move, trash)
+          // was denied while folder *creation* still worked, which is what made
+          // it look like one broken button. `hasStableFolderPayload` guards each
+          // read with `in` and only forbids the field from changing.
           ? (hasValidFolderPayload(request.resource.data)
-            && request.resource.data.uploadStatus == resource.data.uploadStatus)
+            && hasStableFolderPayload(request.resource.data))
           : (hasValidFilePayload(request.resource.data)
             && hasStableFilePayload(request.resource.data)
             && (request.resource.data.uploadStatus == resource.data.uploadStatus

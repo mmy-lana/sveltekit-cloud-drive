@@ -8,7 +8,7 @@
  * helper here therefore produces both halves of that pair together.
  */
 
-import { MAX_ITEM_NAME_LENGTH, MIN_ITEM_NAME_LENGTH } from '$lib/config/constants';
+import { MAX_ITEM_NAME_LENGTH } from '$lib/config/constants';
 
 /**
  * The canonical key used for sibling comparisons and range queries.
@@ -36,6 +36,7 @@ export type NameError =
   | 'trailing-period'
   | 'reserved'
   | 'control-characters'
+  | 'path-separator'
   | 'only-spaces';
 
 /**
@@ -54,6 +55,17 @@ const RESERVED_NAMES: ReadonlySet<string> = new Set([
 /** Control characters that are illegal in a path segment on at least one platform. */
 // eslint-disable-next-line no-control-regex
 const CONTROL_CHARACTERS = /[\u0000-\u001f\u007f]/;
+
+/**
+ * Path separators, illegal in a name on every platform the drive targets.
+ *
+ * A name is one *segment* of a path, never a path itself: it is pasted into
+ * `storagePath` (`users/{uid}/{itemId}/{name}`) and into export/sync targets,
+ * so a `/` or `\` here would let a name step out of its segment and address
+ * storage it does not own. `firestore.rules` asserts the same refusal in
+ * `hasConsistentNaming`, because the rules are the arbiter on the remote path.
+ */
+const PATH_SEPARATORS = /[/\\]/;
 
 /**
  * Split a filename into its stem and extension.
@@ -81,13 +93,19 @@ export function validateItemName(rawName: string): NameValidation {
   const name = rawName.normalize('NFC').trim();
 
   if (name.length === 0) {
-    return { valid: false, reason: rawName.trim().length === 0 ? 'empty' : 'only-spaces' };
+    // A raw name that was only whitespace is "only spaces"; a truly empty raw
+    // name is "empty". (The previous spelling of this test was inverted, which
+    // made the 'only-spaces' message unreachable.)
+    return { valid: false, reason: rawName.length > 0 ? 'only-spaces' : 'empty' };
   }
   if (name.length > MAX_ITEM_NAME_LENGTH) {
     return { valid: false, reason: 'too-long' };
   }
   if (CONTROL_CHARACTERS.test(name)) {
     return { valid: false, reason: 'control-characters' };
+  }
+  if (PATH_SEPARATORS.test(name)) {
+    return { valid: false, reason: 'path-separator' };
   }
   if (name.endsWith('.')) {
     return { valid: false, reason: 'trailing-period' };
@@ -108,7 +126,8 @@ export const NAME_ERROR_MESSAGES: Readonly<Record<NameError, string>> = Object.f
   'too-long': `Names are limited to ${MAX_ITEM_NAME_LENGTH} characters.`,
   'trailing-period': 'Names cannot end with a period.',
   reserved: 'That name is reserved by the operating system.',
-  'control-characters': 'Names cannot contain control characters.'
+  'control-characters': 'Names cannot contain control characters.',
+  'path-separator': 'Names cannot contain "/" or "\\".'
 });
 
 /**

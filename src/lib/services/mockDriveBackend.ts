@@ -43,10 +43,12 @@ import {
   collectSubtree,
   resolveFreeName,
   resolveRestoreParent,
-  subtreeRoots
+  subtreeRoots,
+  takenSiblingNames
 } from '$lib/domain/operations';
-import { validateItemName } from '$lib/domain/itemNames';
+import { resolveNameCollision, validateItemName } from '$lib/domain/itemNames';
 import { resolveMimeType } from '$lib/utils/mimetypes';
+import { newItemId } from '$lib/utils/itemId';
 import {
   DriveQuotaError,
   type DriveErrorListener,
@@ -425,36 +427,15 @@ class MemoryStorage implements DemoStorage {
 /* -------------------------------------------------------------------------- */
 
 /**
- * The alphabet a Firestore document id is drawn from, plus the length the
- * client's own ids use.
+ * Local ids are the same shape the cloud path uses.
  *
- * A local id is a *route parameter* on the way into `/folder/[id]`, and that
- * route rejects anything outside `/^[A-Za-z0-9_-]{20}$/`. A `crypto.randomUUID()`
- * is 36 characters long and fails that check, so a demo-mode folder would 404 the
- * instant it was opened — the one action the seed data exists to invite.
- *
- * The id contract belongs to the repository, not to the route: honouring it here
+ * The generator itself lives in `$lib/utils/itemId` and is shared with
+ * `driveStore`, because the shape is a contract of the *route* — `/folder/[id]`
+ * accepts only `/^[A-Za-z0-9_-]{20}$/` — and not of one backend. Honouring it here
  * is what makes a local folder and a cloud folder indistinguishable to every
  * layer above, which is the entire point of the abstraction.
  */
-const ID_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-';
-const ID_LENGTH = 20;
-
-/**
- * Fresh client-generated id in the `items/{id}` document shape.
- *
- * The alphabet is exactly 64 characters, so `byte & 63` is a uniform draw from
- * it. The modulo-with-rejection alternative buys a bias nobody would notice in an
- * id, and costs a loop; this keeps the function branch-free and single-pass.
- */
-function newLocalId(): string {
-  const bytes = new Uint8Array(ID_LENGTH);
-  crypto.getRandomValues(bytes);
-
-  let id = '';
-  for (const byte of bytes) id += ID_ALPHABET[byte & 63];
-  return id;
-}
+const newLocalId = newItemId;
 
 /** Epoch milliseconds. Read once per operation so a batch shares a clock. */
 function now(): number {
@@ -823,11 +804,13 @@ export class MockDriveRepository implements DriveRepository {
   /**
    * Move items into `destinationId`.
    *
-   * Files re-resolve their name against the destination they are entering, with
-   * every other participant in the move excluded — so dropping two identically
-   * named files together does not make them collide with each other. Folders
-   * keep their names: a folder's identity within its parent is not in question,
-   * and a suffix there would be a rename nobody asked for.
+   * Files re-resolve their name against the destination they are entering. Two
+   * participants that share a name keep it — a batch does not make its own
+   * members collide with each other — but when the destination already holds
+   * the name and a participant must take a suffix, the suffixes are handed out
+   * one at a time so the batch can never produce `report (1).pdf` for both.
+   * Folders keep their names: a folder's identity within its parent is not in
+   * question, and a suffix there would be a rename nobody asked for.
    */
   moveItems(ids: readonly string[], destinationId: string | null): Promise<readonly string[]> {
     return this.#enqueue(async () => {
@@ -843,11 +826,30 @@ export class MockDriveRepository implements DriveRepository {
 
       const stamp = now();
       const excluded = new Set<string>(moving.map((record) => record.id));
+      const baseTaken = takenSiblingNames(index, destinationId, excluded);
+
+      /** Every final name the batch has handed out so far. */
+      const claimed = new Set<string>();
+      /** Subset of {@link claimed} that arrived as a collision suffix. */
+      const forced = new Set<string>();
+
       const writes = moving.map((record) => {
         const relocated: StoredItem = { ...record, parentFolderId: destinationId, updatedAt: stamp };
         if (record.type !== 'file') return relocated;
 
-        const resolved = resolveFreeName(index, destinationId, excluded, record.name);
+        // A name the destination is not holding, and no earlier participant was
+        // forced into, survives the move untouched — including when a sibling
+        // participant kept the very same name.
+        if (!baseTaken.has(record.normalizedName) && !forced.has(record.normalizedName)) {
+          claimed.add(record.normalizedName);
+          return relocated;
+        }
+
+        const resolved = resolveNameCollision(record.name, {
+          taken: new Set([...baseTaken, ...claimed])
+        });
+        claimed.add(resolved.normalized);
+        forced.add(resolved.normalized);
         return { ...relocated, name: resolved.name, normalizedName: resolved.normalized };
       });
 

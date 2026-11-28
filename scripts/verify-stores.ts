@@ -20,8 +20,7 @@ import { initializeApp } from 'firebase/app';
 import {
   connectAuthEmulator,
   getAuth,
-  signInAnonymously,
-  signOut
+  signInAnonymously
 } from 'firebase/auth';
 import {
   connectFirestoreEmulator,

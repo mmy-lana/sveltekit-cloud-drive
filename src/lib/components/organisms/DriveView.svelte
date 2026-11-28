@@ -14,11 +14,10 @@
    */
   import { untrack } from 'svelte';
   import { goto } from '$app/navigation';
-  import { CheckCheck, LoaderCircle, StarOff, Trash2, X } from '@lucide/svelte';
+  import { CheckCheck, LoaderCircle, Trash2, X } from '@lucide/svelte';
   import { authStore } from '$lib/stores/authStore.svelte';
   import { driveStore, type DriveScope, type MutationResult } from '$lib/stores/driveStore.svelte';
   import { selectionStore } from '$lib/stores/selectionStore.svelte';
-  import { viewportStore } from '$lib/stores/viewport.svelte';
   import { viewModeStore } from '$lib/stores/viewMode.svelte';
   import { resolveFileAccess, startFileDownload } from '$lib/services/fileAccess';
   import { isDriveFile, isDriveFolder, type DriveFile, type DriveItem } from '$lib/types/drive';
@@ -56,7 +55,6 @@
   /** The items as currently rendered, already filtered and sorted. */
   const items = $derived(store.visibleItems);
   const inTrash = $derived(scope.kind === 'trash');
-  const isFolderScope = $derived(scope.kind === 'folder');
 
   /** Sibling names, so the rename and create dialogs can warn about collisions. */
   const siblingNames = $derived(items.map((item) => item.name.toLowerCase()));
@@ -524,6 +522,28 @@
         class="-m-1 rounded p-1 text-fg-muted hover:text-fg focus-visible:outline-2 focus-visible:outline-accent"
         aria-label="Dismiss message"
         onclick={() => (notice = null)}
+      >
+        <X size={16} aria-hidden="true" />
+      </button>
+    </div>
+  {/if}
+
+  <!-- Mutation failures that have no dialog to display them.
+       The rename and move dialogs render `actionError` inline; a star, trash,
+       or batch action has nowhere to put it, and a failure that renders no
+       text is indistinguishable from a dead control — which is exactly how
+       the folder-update rule defect presented. -->
+  {#if actionError && !renameOpen && !moveOpen}
+    <div
+      class="flex items-start gap-2 rounded-card border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-800"
+      role="alert"
+    >
+      <p class="min-w-0 flex-1">{actionError}</p>
+      <button
+        type="button"
+        class="-m-1 rounded p-1 text-red-700 hover:text-red-900 focus-visible:outline-2 focus-visible:outline-accent"
+        aria-label="Dismiss error"
+        onclick={() => (actionError = null)}
       >
         <X size={16} aria-hidden="true" />
       </button>

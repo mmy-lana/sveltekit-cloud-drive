@@ -54,7 +54,6 @@
 
   let {
     breadcrumbs,
-    scopeTitle,
     viewMode = $bindable(),
     query = $bindable(),
     searching,

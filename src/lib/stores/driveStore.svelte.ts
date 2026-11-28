@@ -74,6 +74,7 @@ import {
   MAX_IN_QUERY_VALUES
 } from '$lib/config/constants';
 import { chunk, forEachChunk } from '$lib/utils/chunk';
+import { newItemId } from '$lib/utils/itemId';
 import { toDriveItem } from '$lib/domain/deserialize';
 import {
   assertWritableParent,
@@ -134,9 +135,6 @@ export interface FilterSortState {
  * `getDocs` would pull every document an account has ever written.
  */
 const MAX_TRASH_SCAN_LIMIT = 2000;
-
-/** Attempts before a contended transaction is reported as a failure. */
-const TRANSACTION_ATTEMPTS = 3;
 
 /**
  * Attempts allowed for name resolution, covering both transaction contention
@@ -953,6 +951,12 @@ export class DriveStore {
    * its children would be rejected outright. Deepest-first means each batch's
    * `getAfter(parent)` still reads an untrashed parent, and the final batch is
    * the only one that contains the subtree root.
+   *
+   * A descendant that is *already* trashed is skipped, not written again. The
+   * cascade reaches those through a folder that is being trashed now, and the
+   * rules refuse a second live→trashed transition for a document whose stored
+   * `isTrashed` is already true — the no-op write fails the whole batch, which
+   * reads in the UI as "this folder cannot be deleted".
    */
   async trashItems(itemIds: readonly string[]): Promise<MutationResult> {
     const uid = authStore.uid;
@@ -972,7 +976,8 @@ export class DriveStore {
       }
 
       const subtree = await collectSubtree(uid, roots);
-      const deepestFirst = [...subtree].sort((left, right) => right.depth - left.depth);
+      const pending = subtree.filter((entry) => !entry.item.isTrashed);
+      const deepestFirst = [...pending].sort((left, right) => right.depth - left.depth);
 
       await forEachChunk(deepestFirst, MAX_BATCH_OPERATIONS, async (slice) => {
         const batch = writeBatch(getFirestoreClient());
@@ -1035,7 +1040,14 @@ export class DriveStore {
         targets.set(entry.item.id, await resolveRestoreParent(entry.item, restoredIds));
       }
 
-      const shallowestFirst = [...subtree].sort((left, right) => left.depth - right.depth);
+      // An item that is already live is not written again: the rules accept a
+      // restore only as a trashed→live transition, so a no-op write would fail
+      // the batch the same way a repeated trashing does. The destination map is
+      // still computed over the whole subtree, because reparenting depends on
+      // which ancestors are coming back with us.
+      const shallowestFirst = subtree
+        .filter((entry) => entry.item.isTrashed)
+        .sort((left, right) => left.depth - right.depth);
 
       await forEachChunk(shallowestFirst, MAX_BATCH_OPERATIONS, async (slice) => {
         const batch = writeBatch(getFirestoreClient());
@@ -1311,10 +1323,15 @@ class MoveCycleError extends Error {
   }
 }
 
-/** Fresh client-generated id for an item document. */
-export function newItemId(): string {
-  return crypto.randomUUID();
-}
+/**
+ * Fresh client-generated id for an item document.
+ *
+ * Re-exported so the store keeps a single entry point, while the shape itself
+ * lives in `$lib/utils/itemId` and is shared with the local repository. It has to
+ * stay 20 characters of `[A-Za-z0-9_-]`: a folder id becomes the `/folder/[id]`
+ * route parameter, and a UUID there is answered with a 404.
+ */
+export { newItemId } from '$lib/utils/itemId';
 
 /** Build the canonical storage path for a file, mirroring §3.3 of the plan. */
 export function buildStoragePath(uid: string, itemId: string, fileName: string): string {

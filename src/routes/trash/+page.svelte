@@ -10,7 +10,6 @@
   import { onMount } from 'svelte';
   import DriveView from '$lib/components/organisms/DriveView.svelte';
   import { driveStore } from '$lib/stores/driveStore.svelte';
-  import { shellStore } from '$lib/stores/shellStore.svelte';
   import { goto } from '$app/navigation';
 
   const scope = { kind: 'trash' } as const;

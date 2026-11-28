@@ -1,3 +1,16 @@
 allowBuilds:
   '@firebase/util': true
   protobufjs: true
+
+# pnpm 11 reads dependency overrides from here; a `pnpm.overrides` field in
+# package.json is silently ignored (it warns and does nothing).
+#
+# Both overrides lift transitive dependencies of `firebase` 12.19.0 →
+# `@firebase/firestore` 4.17.2 to their patched releases:
+#   @grpc/grpc-js <1.13.6 — getAuthContext can accept unauthorised certificates
+#     as though they were authorised (high), and server-side error details are
+#     relayed to the client in status messages (low)
+#   re2js <2.8.7 — quadratic-time denial of service in lookbehind matching (high)
+overrides:
+  '@grpc/grpc-js': 1.14.7
+  re2js: 2.8.7
